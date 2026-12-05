@@ -12,11 +12,13 @@ for i in range(1, 7):
     print(f"Elemento {i} asignado al grupo: {grupo}")
 
 2. Crear una lista vacía y llenarla con los números pares del 2 al 50 (2,4,6,8,...,48,50) utilizando un for y un condicional para controlar que sólo los pares se agreguen.  (2 puntos)
-R= 
-numeros_pares = [] 
+R=
+numeros_pares = []
+
 for numero in range(2, 51):
     if numero % 2 == 0:
         numeros_pares.append(numero)
+
 print(numeros_pares)
 
 3. Investigar para qué sirve el comando "break" en un for, explicarlo con sus palabras y hacer un ejemplo. (1 punto)
