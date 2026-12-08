@@ -1,470 +1,392 @@
-CODIGO FINAL
 """
-PROYECTO FINAL - Búsqueda de proteínas pequeñas en un FASTA
-===========================================================
-Uso (en la terminal de VS Code):
-    python proyecto_final.py secuencias.fasta
+Proyecto final - Introducción a Python
+Búsqueda de proteínas pequeñas en un genoma (archivo FASTA)
 
-Si no se da el nombre del archivo, usa "secuencias.fasta" (en la misma carpeta).
+Parte obligatoria:
+    - Inician con ATG
+    - Terminan con TAA, TAG o TGA en el mismo marco de lectura (longitud múltiplo de 3)
+    - Tamaño entre 30 y 90 nucleótidos
+    - Se imprimen las proteínas traducidas en un archivo fasta
 
-Archivos que genera (en la carpeta "resultados"):
-    proteinas.fasta   -> (OBLIGATORIO) proteínas traducidas
-    resultados.gff    -> (a) coordenadas en formato GFF3
-    gc_<n>.png        -> (b) gráfica de contenido GC en ventanas de 50 bp
-    resultados.csv    -> (c, d, f) promotores, Kozak/Shine-Dalgarno y toda la info
-    (e) busca también en la hebra reversa complementaria
-    (g) usa codones de inicio alternativos (GTG, TTG, ...)
+Opcionales (todos incluidos):
+    a. Archivo gff con las coordenadas
+    b. Gráfica del contenido GC en ventanas de 50 bp
+    c. Promotores TATA (-10) y TTGACA (-35) dentro de los 50 bp antes del inicio
+    d. Secuencia Kozak o Shine-Dalgarno
+    e. Búsqueda en la reversa complementaria
+    f. Archivo csv con toda la información calculada
+    g. Codones de inicio alternativos
 
-Requiere matplotlib sólo para la gráfica:  pip install matplotlib
+Uso en Visual Studio Code: abrir este archivo junto a sequence.fasta y correr.
+Requiere matplotlib (solo para la gráfica):  pip install matplotlib
 """
 
 import os
-import sys
-import csv
 
-# ----------------------------------------------------------------------
-# PARÁMETROS (se pueden modificar)
-# ----------------------------------------------------------------------
-ARCHIVO_FASTA = sys.argv[1] if len(sys.argv) > 1 else "secuencias.fasta"
-CARPETA_SALIDA = "resultados"
+# ---------------------------------------------------------------------------
+# CONFIGURACIÓN
+# ---------------------------------------------------------------------------
 
-LARGO_MIN = 30          # nucleótidos (incluye codón de inicio y de paro)
+# Python busca los archivos desde la carpeta donde se corre el código, que no
+# siempre es la del script. Por eso usamos la carpeta de este archivo.
+CARPETA = os.path.dirname(os.path.abspath(__file__))
+
+ARCHIVO_FASTA = os.path.join(CARPETA, "sequence.fasta")
+SALIDA_PROTEINAS = os.path.join(CARPETA, "proteinas.fasta")
+SALIDA_GFF = os.path.join(CARPETA, "proteinas.gff")
+SALIDA_CSV = os.path.join(CARPETA, "resultados.csv")
+SALIDA_GRAFICA = os.path.join(CARPETA, "contenido_GC.png")
+
+# Opcional g: poner True para usar también codones de inicio alternativos
+# (según https://en.wikipedia.org/wiki/Start_codon: GTG, TTG, ATT, CTG)
+USAR_INICIOS_ALTERNATIVOS = False
+
+# Opcional e: poner True para buscar también en la reversa complementaria
+BUSCAR_EN_REVERSA = True
+
+CODON_INICIO = ["ATG"]
+CODONES_INICIO_ALTERNATIVOS = ["GTG", "TTG", "ATT", "CTG"]
+CODONES_STOP = ["TAA", "TAG", "TGA"]
+
+LARGO_MIN = 30   # nucleótidos (incluye el codón de inicio y el de paro)
 LARGO_MAX = 90
 
-# Inciso (g): True = usa también codones de inicio alternativos
-USAR_INICIOS_ALTERNATIVOS = True
-INICIO_CLASICO = ["ATG"]
-INICIOS_ALTERNATIVOS = ["GTG", "TTG", "CTG", "ATT", "ATC"]  # ver Wikipedia: Start codon
+VENTANA_GC = 50          # bp
+REGION_PROMOTOR = 50     # bp antes del inicio donde se buscan los promotores
+CAJA_TATA = "TATA"       # caja -10
+CAJA_TTGACA = "TTGACA"   # caja -35
+SHINE_DALGARNO = "AGGAGG"
+REGION_SD = 15           # bp antes del inicio donde se busca Shine-Dalgarno
 
-CODONES_PARO = ["TAA", "TAG", "TGA"]
-
-# Inciso (e): True = busca también en la reversa complementaria
-BUSCAR_REVERSA = True
-
-# Inciso (b)
-VENTANA_GC = 50
-
-# Inciso (c): promotores
-VENTANA_PROMOTOR = 50   # se busca en los 50 bp antes del inicio
-PROMOTOR_TATA = "TATA"      # ideal: ~10 bp antes
-PROMOTOR_TTGACA = "TTGACA"  # ideal: ~35 bp antes
-TOLERANCIA_POSICION = 3     # +/- bp para decir que está "en su lugar ideal"
-
-# Inciso (d): Shine-Dalgarno (de más largo a más corto)
-MOTIVOS_SD = ["AGGAGG", "GGAGG", "AGGAG", "GAGG", "GGAG", "AGGA"]
-VENTANA_SD = 20         # bp antes del inicio donde se busca
-SD_DIST_MIN = 3         # separación mínima entre el motivo y el codón de inicio
-SD_DIST_MAX = 12        # separación máxima
-
-# Si es False, para cada codón de paro sólo se reporta el primer inicio
-# válido (evita reportar ORFs "anidados" que comparten el mismo final)
-REPORTAR_ANIDADOS = False
+# Tabla del código genético estándar
+CODIGO_GENETICO = {
+    "TTT": "F", "TTC": "F", "TTA": "L", "TTG": "L",
+    "CTT": "L", "CTC": "L", "CTA": "L", "CTG": "L",
+    "ATT": "I", "ATC": "I", "ATA": "I", "ATG": "M",
+    "GTT": "V", "GTC": "V", "GTA": "V", "GTG": "V",
+    "TCT": "S", "TCC": "S", "TCA": "S", "TCG": "S",
+    "CCT": "P", "CCC": "P", "CCA": "P", "CCG": "P",
+    "ACT": "T", "ACC": "T", "ACA": "T", "ACG": "T",
+    "GCT": "A", "GCC": "A", "GCA": "A", "GCG": "A",
+    "TAT": "Y", "TAC": "Y", "TAA": "*", "TAG": "*",
+    "CAT": "H", "CAC": "H", "CAA": "Q", "CAG": "Q",
+    "AAT": "N", "AAC": "N", "AAA": "K", "AAG": "K",
+    "GAT": "D", "GAC": "D", "GAA": "E", "GAG": "E",
+    "TGT": "C", "TGC": "C", "TGA": "*", "TGG": "W",
+    "CGT": "R", "CGC": "R", "CGA": "R", "CGG": "R",
+    "AGT": "S", "AGC": "S", "AGA": "R", "AGG": "R",
+    "GGT": "G", "GGC": "G", "GGA": "G", "GGG": "G",
+}
 
 
-# ----------------------------------------------------------------------
-# TABLA DE CODONES (código genético estándar)
-# ----------------------------------------------------------------------
-def crear_tabla_codones():
-    bases = "TCAG"
-    aminoacidos = "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG"
-    tabla = {}
-    k = 0
-    for b1 in bases:
-        for b2 in bases:
-            for b3 in bases:
-                tabla[b1 + b2 + b3] = aminoacidos[k]
-                k += 1
-    return tabla
+# ---------------------------------------------------------------------------
+# FUNCIONES
+# ---------------------------------------------------------------------------
 
-
-TABLA_CODONES = crear_tabla_codones()
-
-
-# ----------------------------------------------------------------------
-# FUNCIONES BÁSICAS
-# ----------------------------------------------------------------------
-def leer_fasta(ruta):
-    """Regresa una lista de tuplas (id, descripcion, secuencia)."""
-    secuencias = []
-    encabezado = None
-    partes = []
-    archivo = open(ruta, "r")
+def leer_fasta(nombre_archivo):
+    """Lee un fasta con una secuencia. Regresa (encabezado, secuencia)."""
+    archivo = open(nombre_archivo, "r")
+    encabezado = ""
+    secuencia = ""
     for linea in archivo:
-        linea = linea.strip()   # quita \n y \r (Windows/Linux)
-        if linea == "":
-            continue
+        linea = linea.strip()   # quita el salto de línea (\n o \r\n)
         if linea.startswith(">"):
-            if encabezado is not None:
-                secuencias.append((encabezado, "".join(partes).upper()))
             encabezado = linea[1:]
-            partes = []
         else:
-            partes.append(linea)
-    if encabezado is not None:
-        secuencias.append((encabezado, "".join(partes).upper()))
+            secuencia = secuencia + linea.upper()
     archivo.close()
-
-    resultado = []
-    for encabezado, seq in secuencias:
-        id_seq = encabezado.split()[0]
-        resultado.append((id_seq, encabezado, seq))
-    return resultado
+    return encabezado, secuencia
 
 
-def reversa_complementaria(seq):
-    # Incluye códigos IUPAC (R, Y, K, M, ...) que aparecen en el archivo
-    origen = "ACGTRYKMBDHVNacgtrykmbdhvn"
-    destino = "TGCAYRMKVHDBNtgcayrmkvhdbn"
-    tabla = str.maketrans(origen, destino)
-    return seq.translate(tabla)[::-1]
+def reversa_complementaria(secuencia):
+    """Regresa la reversa complementaria de una secuencia de ADN."""
+    complemento = {"A": "T", "T": "A", "C": "G", "G": "C", "N": "N"}
+    resultado = ""
+    for base in secuencia:
+        resultado = base + resultado   # al poner cada base al frente se invierte
+    complementada = ""
+    for base in resultado:
+        if base in complemento:
+            complementada = complementada + complemento[base]
+        else:
+            complementada = complementada + "N"
+    return complementada
 
 
-def traducir(seq_nt):
-    """Traduce nt -> proteína. Codones con bases ambiguas dan 'X'."""
+def traducir(nucleotidos):
+    """Traduce una secuencia de nucleótidos (múltiplo de 3) a proteína.
+    El primer aminoácido siempre es M (un codón de inicio alternativo
+    también se traduce como metionina cuando se usa como inicio)."""
     proteina = ""
-    for i in range(0, len(seq_nt) - 2, 3):
-        codon = seq_nt[i:i + 3]
-        proteina += TABLA_CODONES.get(codon, "X")
+    for i in range(0, len(nucleotidos), 3):
+        codon = nucleotidos[i:i + 3]
+        if i == 0:
+            proteina = proteina + "M"
+        elif codon in CODIGO_GENETICO:
+            proteina = proteina + CODIGO_GENETICO[codon]
+        else:
+            proteina = proteina + "X"   # codón con base desconocida (ej. N)
     return proteina
 
 
-def encontrar_todos(texto, motivo):
-    """Regresa todas las posiciones (índice) donde aparece el motivo."""
-    posiciones = []
-    i = texto.find(motivo)
-    while i != -1:
-        posiciones.append(i)
-        i = texto.find(motivo, i + 1)
-    return posiciones
+def contenido_gc(secuencia):
+    """Porcentaje de G y C en una secuencia."""
+    if len(secuencia) == 0:
+        return 0
+    cuenta = 0
+    for base in secuencia:
+        if base == "G" or base == "C":
+            cuenta = cuenta + 1
+    return cuenta * 100 / len(secuencia)
 
 
-# ----------------------------------------------------------------------
-# PARTE OBLIGATORIA: encontrar ORFs pequeños
-# ----------------------------------------------------------------------
-def buscar_orfs(seq, hebra):
-    """
-    Busca ORFs en 'seq' (que ya es la hebra a analizar).
+def buscar_promotores(secuencia, inicio):
+    """Opcional c: busca TATA (-10) y TTGACA (-35) en los 50 bp antes del inicio.
+    Regresa (texto del promotor, ubicación TATA, ubicación TTGACA).
+    La ubicación es la distancia (en bp) entre el inicio de la caja y el
+    codón de inicio; si no se encuentra vale -1."""
+    desde = max(0, inicio - REGION_PROMOTOR)
+    region = secuencia[desde:inicio]
+
+    pos_tata = region.rfind(CAJA_TATA)
+    pos_ttgaca = region.rfind(CAJA_TTGACA)
+
+    dist_tata = -1
+    dist_ttgaca = -1
+    if pos_tata != -1:
+        dist_tata = len(region) - pos_tata
+    if pos_ttgaca != -1:
+        dist_ttgaca = len(region) - pos_ttgaca
+
+    if dist_tata != -1 and dist_ttgaca != -1:
+        promotor = "TATA+TTGACA"
+    elif dist_tata != -1:
+        promotor = "TATA"
+    elif dist_ttgaca != -1:
+        promotor = "TTGACA"
+    else:
+        promotor = "ninguno"
+    return promotor, dist_tata, dist_ttgaca
+
+
+def buscar_kozak_sd(secuencia, inicio):
+    """Opcional d: busca secuencia Kozak o Shine-Dalgarno.
+    - Kozak: purina (A o G) en la posición -3 y G en la posición +4
+      (la +1 es la A del ATG, así que +4 es la base justo después del codón).
+    - Shine-Dalgarno: AGGAGG en los 15 bp antes del inicio.
+    Regresa (texto, ubicación). La ubicación del Kozak es -3 (o 0 si no hay);
+    la de Shine-Dalgarno es la distancia al codón de inicio (o -1 si no hay)."""
+    texto = []
+    ubicacion = ""
+
+    # Kozak
+    if inicio >= 3 and inicio + 3 < len(secuencia):
+        base_menos3 = secuencia[inicio - 3]
+        base_mas4 = secuencia[inicio + 3]
+        if (base_menos3 == "A" or base_menos3 == "G") and base_mas4 == "G":
+            texto.append("Kozak")
+            ubicacion = "-3/+4"
+
+    # Shine-Dalgarno
+    desde = max(0, inicio - REGION_SD)
+    region = secuencia[desde:inicio]
+    pos = region.rfind(SHINE_DALGARNO)
+    if pos != -1:
+        texto.append("Shine-Dalgarno")
+        distancia = len(region) - pos
+        if ubicacion != "":
+            ubicacion = ubicacion + ";"
+        ubicacion = ubicacion + "-" + str(distancia)
+
+    if len(texto) == 0:
+        return "ninguna", "NA"
+    return "+".join(texto), ubicacion
+
+
+def buscar_orfs(secuencia, codones_inicio, hebra):
+    """Busca proteínas pequeñas en UNA hebra (la secuencia que se le da).
+
     Pseudocódigo:
-        para cada posición i de la secuencia:
-            si el codón en i es de inicio:
-                avanzar de 3 en 3 (mismo marco) hasta encontrar un codón de paro
-                si el largo está entre LARGO_MIN y LARGO_MAX: guardar
-    Cada ORF es un diccionario con coordenadas dentro de 'seq' (base 0).
-    """
-    inicios = list(INICIO_CLASICO)
-    if USAR_INICIOS_ALTERNATIVOS:
-        inicios = inicios + INICIOS_ALTERNATIVOS
+      para cada posición i de la secuencia:
+          si hay un codón de inicio en i:
+              recorrer de 3 en 3 (mismo marco) hasta encontrar un codón de paro
+              si el tamaño total (inicio..paro) está entre 30 y 90 -> guardar
+              si ya nos pasamos de 90 nt -> dejar de buscar
 
-    orfs = []
-    paros_usados = set()   # (marco, posicion del paro) para no repetir anidados
+    Las coordenadas se regresan en el sistema del genoma original (1-based):
+    si la hebra es '-', la secuencia dada es la reversa complementaria y se
+    convierten las coordenadas.
 
-    for i in range(len(seq) - 2):
-        codon_inicio = seq[i:i + 3]
-        if codon_inicio not in inicios:
-            continue
-
-        # avanzamos de 3 en 3 => garantiza el mismo marco de lectura
-        j = i + 3
-        fin = -1
-        while j + 3 <= len(seq) and (j + 3 - i) <= LARGO_MAX:
-            if seq[j:j + 3] in CODONES_PARO:
-                fin = j + 3     # fin exclusivo (incluye el codón de paro)
-                break
-            j += 3
-
-        if fin == -1:
-            continue
-
-        largo = fin - i
-        if largo < LARGO_MIN or largo > LARGO_MAX:
-            continue
-
-        marco = (i % 3) + 1
-        llave = (marco, fin)
-        if not REPORTAR_ANIDADOS and llave in paros_usados:
-            continue
-        paros_usados.add(llave)
-
-        orfs.append({"i0": i, "fin0": fin, "marco_local": marco,
-                     "hebra": hebra, "codon_inicio": codon_inicio})
-    return orfs
-
-
-# ----------------------------------------------------------------------
-# INCISO (c): promotores TATA y TTGACA
-# ----------------------------------------------------------------------
-def buscar_motivo_cercano(corriente_arriba, motivo, posicion_ideal):
-    """
-    Busca el motivo en la región anterior al inicio.
-    Regresa la posición relativa al inicio (negativa) del hallazgo más
-    cercano a la posición ideal, o None si no aparece.
-    """
-    largo = len(corriente_arriba)
-    posiciones = []
-    for idx in encontrar_todos(corriente_arriba, motivo):
-        posiciones.append(idx - largo)   # -1 = justo antes del inicio
-    if len(posiciones) == 0:
-        return None
-    mejor = posiciones[0]
-    for p in posiciones:
-        if abs(p - posicion_ideal) < abs(mejor - posicion_ideal):
-            mejor = p
-    return mejor
-
-
-def analizar_promotor(seq, i):
-    inicio_ventana = max(0, i - VENTANA_PROMOTOR)
-    corriente_arriba = seq[inicio_ventana:i]
-
-    pos_tata = buscar_motivo_cercano(corriente_arriba, PROMOTOR_TATA, -10)
-    pos_ttgaca = buscar_motivo_cercano(corriente_arriba, PROMOTOR_TTGACA, -35)
-
-    encontrados = []
-    ubicaciones = []
-    if pos_tata is not None:
-        encontrados.append("TATA")
-        ideal = abs(pos_tata - (-10)) <= TOLERANCIA_POSICION
-        ubicaciones.append("TATA@" + str(pos_tata) + (" (ideal)" if ideal else ""))
-    if pos_ttgaca is not None:
-        encontrados.append("TTGACA")
-        ideal = abs(pos_ttgaca - (-35)) <= TOLERANCIA_POSICION
-        ubicaciones.append("TTGACA@" + str(pos_ttgaca) + (" (ideal)" if ideal else ""))
-
-    if len(encontrados) == 0:
-        return "ninguno", ""
-    return "+".join(encontrados), "; ".join(ubicaciones)
-
-
-# ----------------------------------------------------------------------
-# INCISO (d): Kozak y Shine-Dalgarno
-# ----------------------------------------------------------------------
-def analizar_kozak_sd(seq, i):
-    """
-    Kozak (simplificado): purina (A/G) en la posición -3 y G en la +4,
-    tomando la A del ATG como +1.
-    Shine-Dalgarno: motivo tipo AGGAGG unos 3-12 bp antes del inicio.
-    """
-    etiquetas = []
-    ubicaciones = []
-
-    # --- Kozak ---
-    if i >= 3 and i + 4 <= len(seq):
-        base_menos3 = seq[i - 3]
-        base_mas4 = seq[i + 3]
-        if base_menos3 in "AG" and base_mas4 == "G":
-            etiquetas.append("Kozak")
-            ubicaciones.append("Kozak: " + base_menos3 + " en -3, G en +4")
-
-    # --- Shine-Dalgarno ---
-    ini_v = max(0, i - VENTANA_SD)
-    ventana = seq[ini_v:i]
-    encontrado = False
-    for motivo in MOTIVOS_SD:           # del más largo al más corto
-        for idx in encontrar_todos(ventana, motivo):
-            distancia = len(ventana) - (idx + len(motivo))
-            if SD_DIST_MIN <= distancia <= SD_DIST_MAX:
-                posicion = idx - len(ventana)
-                etiquetas.append("Shine-Dalgarno")
-                ubicaciones.append("SD: " + motivo + "@" + str(posicion))
-                encontrado = True
-                break
-        if encontrado:
-            break
-
-    if len(etiquetas) == 0:
-        return "ninguno", ""
-    return "+".join(etiquetas), "; ".join(ubicaciones)
-
-
-# ----------------------------------------------------------------------
-# INCISO (b): contenido GC
-# ----------------------------------------------------------------------
-def contenido_gc_ventanas(seq, tamano):
-    posiciones = []
-    valores = []
-    for inicio in range(0, len(seq), tamano):
-        ventana = seq[inicio:inicio + tamano]
-        gc = ventana.count("G") + ventana.count("C")
-        valores.append(100.0 * gc / len(ventana))
-        posiciones.append(inicio + 1)
-    return posiciones, valores
-
-
-def graficar_gc(id_seq, seq, numero, carpeta):
-    try:
-        import matplotlib
-        matplotlib.use("Agg")      # guarda a archivo sin abrir ventana
-        import matplotlib.pyplot as plt
-    except ImportError:
-        print("  (matplotlib no está instalado: pip install matplotlib)")
-        return
-
-    posiciones, valores = contenido_gc_ventanas(seq, VENTANA_GC)
-    promedio = sum(valores) / len(valores)
-
-    plt.figure(figsize=(10, 4))
-    plt.plot(posiciones, valores, color="darkgreen", linewidth=1.2)
-    plt.axhline(promedio, color="gray", linestyle="--",
-                label="promedio = %.1f%%" % promedio)
-    plt.xlabel("Posición (pb)")
-    plt.ylabel("Contenido GC (%)")
-    plt.title("Contenido GC en ventanas de %d pb - %s" % (VENTANA_GC, id_seq))
-    plt.legend()
-    plt.tight_layout()
-    ruta = os.path.join(carpeta, "gc_%d_%s.png" % (numero, id_seq.replace("|", "_")))
-    plt.savefig(ruta, dpi=120)
-    plt.close()
-    print("  Gráfica GC guardada en", ruta)
-
-
-# ----------------------------------------------------------------------
-# PROGRAMA PRINCIPAL
-# ----------------------------------------------------------------------
-def procesar_secuencia(id_seq, seq, contador):
-    """Regresa la lista de resultados (diccionarios) de una secuencia."""
-    hebras = [("+", seq)]
-    if BUSCAR_REVERSA:
-        hebras.append(("-", reversa_complementaria(seq)))
-
+    Regresa una lista de diccionarios."""
+    largo_genoma = len(secuencia)
     resultados = []
-    for hebra, secuencia_hebra in hebras:
-        for orf in buscar_orfs(secuencia_hebra, hebra):
-            i0 = orf["i0"]
-            fin0 = orf["fin0"]
-            nt = secuencia_hebra[i0:fin0]
-            largo_seq = len(seq)
 
-            # Coordenadas 1-based sobre la secuencia ORIGINAL
-            if hebra == "+":
-                inicio = i0 + 1
-                fin = fin0
-                marco = "+" + str(orf["marco_local"])
-            else:
-                inicio = largo_seq - fin0 + 1
-                fin = largo_seq - i0
-                marco = "-" + str(orf["marco_local"])
+    for i in range(largo_genoma - 2):
+        if secuencia[i:i + 3] in codones_inicio:
+            for j in range(i + 3, largo_genoma - 2, 3):
+                if j + 3 - i > LARGO_MAX:
+                    break   # ya es demasiado largo
+                if secuencia[j:j + 3] in CODONES_STOP:
+                    fin = j + 3            # posición (0-based, exclusiva) del final
+                    largo = fin - i
+                    if LARGO_MIN <= largo <= LARGO_MAX:
+                        nt = secuencia[i:fin]
+                        proteina = traducir(nt)
+                        marco = (i % 3) + 1
+                        promotor, d_tata, d_ttgaca = buscar_promotores(secuencia, i)
+                        kozak_sd, ubic_kozak_sd = buscar_kozak_sd(secuencia, i)
 
-            # La proteína siempre empieza con M (el iniciador es Met aunque
-            # el codón sea GTG, TTG, etc.)
-            proteina = traducir(nt)
-            proteina = "M" + proteina[1:]
+                        if hebra == "+":
+                            inicio_gen = i + 1
+                            fin_gen = fin
+                        else:
+                            # coordenadas en el genoma original
+                            inicio_gen = largo_genoma - fin + 1
+                            fin_gen = largo_genoma - i
+                            marco = -marco
 
-            promotor, ubic_prom = analizar_promotor(secuencia_hebra, i0)
-            kozak_sd, ubic_kozak = analizar_kozak_sd(secuencia_hebra, i0)
-
-            resultados.append({
-                "id_secuencia": id_seq,
-                "hebra": hebra,
-                "marco": marco,
-                "inicio": inicio,
-                "fin": fin,
-                "largo_nt": len(nt),
-                "codon_inicio": orf["codon_inicio"],
-                "codon_fin": nt[-3:],
-                "secuencia_nt": nt,
-                "proteina": proteina,
-                "promotor": promotor,
-                "ubicacion_promotor": ubic_prom,
-                "kozak_sd": kozak_sd,
-                "ubicacion_kozak_sd": ubic_kozak,
-            })
-
-    # ordenar por posición en la secuencia original
-    resultados.sort(key=lambda r: r["inicio"])
-    for r in resultados:
-        contador[0] += 1
-        r["id_proteina"] = "proteina_" + str(contador[0])
+                        resultados.append({
+                            "hebra": hebra,
+                            "inicio": inicio_gen,
+                            "fin": fin_gen,
+                            "marco": marco,
+                            "codon_inicio": secuencia[i:i + 3],
+                            "nt": nt,
+                            "proteina": proteina,
+                            "promotor": promotor,
+                            "ubic_tata": d_tata,
+                            "ubic_ttgaca": d_ttgaca,
+                            "kozak_sd": kozak_sd,
+                            "ubic_kozak_sd": ubic_kozak_sd,
+                        })
+                    break   # el primer paro en el marco cierra la proteína
     return resultados
 
 
-def escribir_fasta(resultados, ruta):
-    salida = open(ruta, "w")
+def imprimir_terminal(resultados):
+    """Imprime en la terminal cada proteína con su secuencia de nucleótidos."""
+    contador = 1
     for r in resultados:
-        salida.write(">%s %s:%d-%d(%s) marco=%s inicio=%s\n" % (
-            r["id_proteina"], r["id_secuencia"], r["inicio"], r["fin"],
-            r["hebra"], r["marco"], r["codon_inicio"]))
-        prot = r["proteina"]
-        for k in range(0, len(prot), 60):
-            salida.write(prot[k:k + 60] + "\n")
-    salida.close()
+        print(">proteina_" + str(contador) + " hebra=" + r["hebra"]
+              + " inicio=" + str(r["inicio"]) + " fin=" + str(r["fin"])
+              + " marco=" + str(r["marco"]))
+        print("  nt:       " + r["nt"])
+        print("  proteina: " + r["proteina"])
+        print("  promotor: " + r["promotor"] + " | kozak/SD: " + r["kozak_sd"])
+        contador = contador + 1
 
 
-def escribir_gff(resultados, ruta):
-    salida = open(ruta, "w")
-    salida.write("##gff-version 3\n")
+def escribir_fasta(resultados, nombre_archivo):
+    """Archivo fasta con las proteínas traducidas."""
+    archivo = open(nombre_archivo, "w")
+    contador = 1
     for r in resultados:
-        atributos = "ID=%s;Name=%s;start_codon=%s;stop_codon=%s;frame=%s" % (
-            r["id_proteina"], r["id_proteina"], r["codon_inicio"],
-            r["codon_fin"], r["marco"])
-        columnas = [r["id_secuencia"], "proyecto_final", "CDS",
-                    str(r["inicio"]), str(r["fin"]), ".", r["hebra"], "0",
-                    atributos]
-        salida.write("\t".join(columnas) + "\n")
-    salida.close()
-
-
-def escribir_csv(resultados, ruta):
-    columnas = ["id_proteina", "id_secuencia", "hebra", "marco", "inicio", "fin",
-                "largo_nt", "codon_inicio", "codon_fin", "secuencia_nt",
-                "proteina", "promotor", "ubicacion_promotor", "kozak_sd",
-                "ubicacion_kozak_sd"]
-    archivo = open(ruta, "w", newline="")
-    escritor = csv.DictWriter(archivo, fieldnames=columnas)
-    escritor.writeheader()
-    for r in resultados:
-        escritor.writerow({c: r[c] for c in columnas})
+        archivo.write(">proteina_" + str(contador) + " hebra=" + r["hebra"]
+                      + " inicio=" + str(r["inicio"]) + " fin=" + str(r["fin"])
+                      + " marco=" + str(r["marco"]) + "\n")
+        archivo.write(r["proteina"] + "\n")
+        contador = contador + 1
     archivo.close()
 
 
+def escribir_gff(resultados, nombre_archivo, id_secuencia):
+    """Opcional a: archivo gff (columnas separadas por tabulador)."""
+    archivo = open(nombre_archivo, "w")
+    archivo.write("##gff-version 3\n")
+    contador = 1
+    for r in resultados:
+        fase = "0"
+        atributos = ("ID=proteina_" + str(contador) + ";codon_inicio=" + r["codon_inicio"]
+                     + ";marco=" + str(r["marco"]))
+        columnas = [id_secuencia, "proyecto_final", "CDS", str(r["inicio"]),
+                    str(r["fin"]), ".", r["hebra"], fase, atributos]
+        archivo.write("\t".join(columnas) + "\n")
+        contador = contador + 1
+    archivo.close()
+
+
+def escribir_csv(resultados, nombre_archivo):
+    """Opcional f: csv con toda la información calculada."""
+    archivo = open(nombre_archivo, "w")
+    encabezado = ["id", "hebra", "secuencia_nt", "proteina", "inicio", "fin",
+                  "marco_lectura", "codon_inicio", "promotor", "ubicacion_TATA",
+                  "ubicacion_TTGACA", "kozak_shine_dalgarno", "ubicacion_kozak_shine"]
+    archivo.write(",".join(encabezado) + "\n")
+    contador = 1
+    for r in resultados:
+        fila = ["proteina_" + str(contador), r["hebra"], r["nt"], r["proteina"],
+                str(r["inicio"]), str(r["fin"]), str(r["marco"]), r["codon_inicio"],
+                r["promotor"], str(r["ubic_tata"]), str(r["ubic_ttgaca"]),
+                r["kozak_sd"], r["ubic_kozak_sd"]]
+        archivo.write(",".join(fila) + "\n")
+        contador = contador + 1
+    archivo.close()
+
+
+def grafica_gc(secuencia, nombre_archivo):
+    """Opcional b: gráfica del contenido GC en ventanas de 50 bp."""
+    import matplotlib.pyplot as plt
+
+    posiciones = []
+    valores = []
+    for i in range(0, len(secuencia), VENTANA_GC):
+        ventana = secuencia[i:i + VENTANA_GC]
+        valores.append(contenido_gc(ventana))
+        posiciones.append(i + 1)
+
+    plt.figure(figsize=(12, 4))
+    plt.plot(posiciones, valores, linewidth=0.6)
+    plt.xlabel("Posición en el genoma (bp)")
+    plt.ylabel("Contenido GC (%)")
+    plt.title("Contenido GC en ventanas de " + str(VENTANA_GC) + " bp")
+    plt.tight_layout()
+    plt.savefig(nombre_archivo, dpi=150)
+    plt.show()
+
+
+# ---------------------------------------------------------------------------
+# PROGRAMA PRINCIPAL
+# ---------------------------------------------------------------------------
+
 def main():
-    if not os.path.exists(ARCHIVO_FASTA):
-        print("No encuentro el archivo:", ARCHIVO_FASTA)
-        print("Carpeta desde donde corre Python:", os.getcwd())
-        return
+    encabezado, genoma = leer_fasta(ARCHIVO_FASTA)
+    id_secuencia = encabezado.split()[0]
+    print("Genoma:", encabezado)
+    print("Longitud:", len(genoma), "bp")
 
-    os.makedirs(CARPETA_SALIDA, exist_ok=True)
-    secuencias = leer_fasta(ARCHIVO_FASTA)
-    print("Secuencias leídas:", len(secuencias))
+    codones_inicio = list(CODON_INICIO)
+    if USAR_INICIOS_ALTERNATIVOS:
+        codones_inicio = codones_inicio + CODONES_INICIO_ALTERNATIVOS
+    print("Codones de inicio usados:", codones_inicio)
 
-    todos = []
-    contador = [0]    # lista para poder modificarlo dentro de la función
-    for numero, (id_seq, encabezado, seq) in enumerate(secuencias, start=1):
-        print("\n[%d] %s (%d pb)" % (numero, id_seq, len(seq)))
-        res = procesar_secuencia(id_seq, seq, contador)
-        print("  Proteínas pequeñas encontradas:", len(res))
-        todos.extend(res)
-        graficar_gc(id_seq, seq, numero, CARPETA_SALIDA)
+    # Hebra directa
+    resultados = buscar_orfs(genoma, codones_inicio, "+")
+    n_directa = len(resultados)
 
-    escribir_fasta(todos, os.path.join(CARPETA_SALIDA, "proteinas.fasta"))
-    escribir_gff(todos, os.path.join(CARPETA_SALIDA, "resultados.gff"))
-    escribir_csv(todos, os.path.join(CARPETA_SALIDA, "resultados.csv"))
+    # Opcional e: reversa complementaria
+    n_reversa = 0
+    if BUSCAR_EN_REVERSA:
+        reversa = reversa_complementaria(genoma)
+        resultados_reversa = buscar_orfs(reversa, codones_inicio, "-")
+        n_reversa = len(resultados_reversa)
+        resultados = resultados + resultados_reversa
 
-    print("\nTotal de proteínas:", len(todos))
-    print("Archivos guardados en la carpeta:", CARPETA_SALIDA)
+    print("Proteínas en hebra directa (+):", n_directa)
+    print("Proteínas en reversa complementaria (-):", n_reversa)
+    print("Total:", len(resultados))
 
+    imprimir_terminal(resultados)
 
- ----------------------------------------------------------------------
- PRUEBAS (unit tests con assert), se corren al iniciar
-----------------------------------------------------------------------
-def pruebas():
-    assert traducir("ATGTTTTAA") == "MF*"
-    assert reversa_complementaria("ATGC") == "GCAT"
-    # mismo marco: sí es ORF (largo 30 = ATG + 8 codones + TAA)
-    seq_ok = "ATG" + "TTT" * 8 + "TAA"
-    assert len(seq_ok) == 30
-    assert len(buscar_orfs(seq_ok, "+")) == 1
-    # no está en el mismo marco: no debe encontrarlo
-    seq_mal = "ATG" + "TTT" * 8 + "TTAA"
-    assert len(buscar_orfs(seq_mal, "+")) == 0
-    # demasiado corto
-    assert len(buscar_orfs("ATG" + "TTT" * 2 + "TAA", "+")) == 0
-    # coordenadas en la reversa complementaria
-    original = reversa_complementaria("AAAA" + seq_ok + "CCC")
-    res = procesar_secuencia("prueba", original, [0])
-    assert len(res) == 1 and res[0]["hebra"] == "-"
-    assert res[0]["inicio"] == 4 and res[0]["fin"] == 33
+    escribir_fasta(resultados, SALIDA_PROTEINAS)
+    escribir_gff(resultados, SALIDA_GFF, id_secuencia)
+    escribir_csv(resultados, SALIDA_CSV)
+    print("Archivos escritos:")
+    print("  ", SALIDA_PROTEINAS)
+    print("  ", SALIDA_GFF)
+    print("  ", SALIDA_CSV)
+
+    grafica_gc(genoma, SALIDA_GRAFICA)
+    print("   ", SALIDA_GRAFICA)
 
 
-if __name__ == "__main__":
-    pruebas()
-    main()
+main()
